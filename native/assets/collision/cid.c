@@ -160,7 +160,7 @@ static void parse_v2(blob *b, builder *bd, cid_mesh *out) {
  *  and surface mask = *(short*)(pkt+0x08)).  Decoded VIF layout, confirmed over
  *  all 449 v>=9 maps (530,640 packets, 0 arithmetic failures, 0 verts outside
  *  the node AABB):
- *     UNPACK S-16  x6  @VU addr0 : header [Ntri, 0, surfMask, 0xffff, 0, QWC]
+ *     UNPACK S-16  x6  @VU addr0 : header [Ntri, nquad, surfMask, visIdx, 0, QWC]
  *     UNPACK S-32  xNp @VU addr6 : Np per-polygon words (Np = total polygons;
  *                                  high short = per-face material/surface index)
  *     STROW / STMOD 2            : base position + difference mode (V3-16 only)

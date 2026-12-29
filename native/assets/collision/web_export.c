@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
              *I = malloc(tot_t * 4 + 4);
     uint32_t *P = malloc(tot_p * 40 + 4);
     uint32_t *W0 = malloc(tot_p * 4 + 4);
-    if (!h || !V || !T || !S || !I || !P) { fprintf(stderr, "oom\n"); return 1; }
+    if (!h || !V || !T || !S || !I || !P || !W0) { fprintf(stderr, "oom\n"); return 1; }
     uint32_t nv = 0, nt = 0, np = 0;
     float bmin[3] = { 1e30f, 1e30f, 1e30f }, bmax[3] = { -1e30f, -1e30f, -1e30f };
 

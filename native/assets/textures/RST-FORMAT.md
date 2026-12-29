@@ -92,8 +92,22 @@ data: w*h*bytes-per-pixel bytes, immediately after the 0x40-byte descriptor.
 
 The **name-prefix** is detected by where the signature lands: `+0x04` → no
 prefix, `+0x14` → a 16-byte name precedes the header. CLUT is a 32-bit RGBA
-table (PS2 alpha 0..0x80). The image block's PSM is one of PSMT8 / PSMT4 (the
-two paletted modes actually used) or a direct PSMCT* mode. (`rst.c`)
+table (PS2 alpha `0..0x80` nominal, reaching `0xff` on additive textures — see §7).
+The image block's PSM is one of PSMT8 / PSMT4 (the two paletted modes actually
+used) or a direct PSMCT* mode. (`rst.c`)
+
+**Additional top-header fields (`smd_material.py`, `FUN_00259058` / `FUN_00414730`):**
+relative to the TXD/RFD **entry** start (type-1 container, top header at `entry+0x20`):
+
+| entry off | type | field |
+|-----------|------|-------|
+| +0x20 | u16 | **kind** (`> 0xf` = env-map texture) |
+| +0x22 | u16 | **variant bitmask** (skipped when `(mask >> (variant & 0x1f)) & 1`) |
+| +0x2d | u8  | **has-CLUT** flag (non-zero reserves 4 VRAM blocks before images) |
+| +0x2e | u8  | **image count** (`0` = palette-only entry) |
+| +0x2f | s8  | **parent entry index** (palette-only entries reuse `parent`'s image with their own CLUT) |
+
+Each image descriptor's `+0x1c` (`u32`) is its VRAM size in GS blocks (`FUN_00414730`).
 
 Observed real distribution (256 containers, all `.rst`): PSMT4 ≈ 69 %,
 PSMT8 ≈ 31 %; no direct-colour RST textures were seen in the sampled set.
@@ -214,3 +228,23 @@ reference used to search the layout.
 | RST PSMT4, <128 wide    | linear   | ✅ validated (shinra01) |
 | RST PSMT4, ≥128 wide    | CT32-transfer-order deswizzle | ✅ validated (`dtex_unswizzle4`; 3064 textures, all 15 dims) |
 | RST direct PSMCT*       | linear   | ✅ coded (no sample in data) |
+
+---
+
+## 7. Raw alpha, `TEXA`, and mipmap levels (worker 0227 / 0260)
+
+Decoded in `notes/room-blend-streaming.md` and `native/assets/textures/decode.c`:
+
+* **Raw alpha (`dtex --raw-alpha`):** PS2 CLUT alpha bytes can exceed `0x80` (e.g.
+  `0680ff88` reaches `0xff`, 29% of texels above `0x80`). Scaling `a * 255 / 128`
+  clamps additive brightness. Raw mode preserves the byte so shaders compute
+  `As = At * Av / 128`.
+* **`TEXA` for alpha-less formats:** room draws of `CT24`, `CT16`, and 16-bit CLUT
+  textures run with `TEXA = 0x8000000080` (`TA0 = TA1 = 0x80`, `AEM = 0`), so
+  `dtex --raw-alpha` emits `0x80` (`DTEX_RAW_TEXA`) instead of `0xff`.
+* **Mipmap levels:** `FUN_002659b8` sets `TEX1` `MXL` from the texture record `+0xc`
+  (`MMIN 4`, `K = DAT_004fcae0 = -96`, `L = 0`). The image descriptor's first words
+  hold level offsets relative to `descriptor - 0x90`, each pointing to its own
+  `0x40`-byte descriptor; wide levels use the base storage format, while narrow
+  levels are stored linear T4 (verified byte-equal to `MIPTBP1`/`MIPTBP2` uploads
+  in z128 `r05`).

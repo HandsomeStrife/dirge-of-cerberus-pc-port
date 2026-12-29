@@ -49,7 +49,7 @@ Each **entry** (pointed to by the relocated offset table):
 | 0x646b73  | "skd" | `FUN_005b27c8`    | |
 | 0x646b6d  | "mkd" | `FUN_0030b9e0`    | |
 | 0x646963  | "cid" | `FUN_00271208`    | collision |
-| 0x646174  | "dat" | `FUN_00414170`    | |
+| 0x646174  | "tad" | `FUN_00414170`    | texture flipbook animation (`texanm.tad`; see §8.5) |
 | 0x747372  | "rst" | `FUN_00413658`    | texture (see textures/) |
 
 ---
@@ -301,36 +301,77 @@ alternating winding the OBJ/scanner path uses). PS2 GS MODULATE doubles the
 colour (`128/255` == neutral), so the renderer uses `rgba/255` with the `×2`
 combine.
 
-**Texture binding — CORRECTED (2026-10-16).** The earlier claim that a "per-submesh
-selector is real and on-disk (giftag)" is **WRONG** (see the giftag correction
-above: that field is the vertex count). There is **no** material/texture tag in the
-VIF draw packets. The real binding is entirely runtime, via TWO structures neither
-of which the per-submesh geometry packet carries:
+**Texture binding — RESOLVED from chain headers (`bmd_chains.py`, worker 0051, 2026-10-26).**
+The earlier claim that there is "no on-disk per-submesh material/texture selector"
+was wrong: the selector is not inside the VIF draw packets, it lives in the
+**draw-object header `0xb0` bytes before each chain's first packet** (walked by
+`FUN_0026ccc8` / bound by `FUN_0026ce60`). For `0680xx12` (z128), `720 / 762`
+GS-dump-matched packets agree directly with this header (41 of the remaining 42
+are flipbook animation frames). See §3.5 and §6 below for the full chain-header,
+blend-bucket, env, occluder, and UV-animation layout.
 
-1. The **group table** `*(model+0x60)` (count `*(u16)(model+0x40)`), indexed by a
-   draw-request word: `group = (word>>10)&0x7f`, `sub = word & 0x1ff`
-   (`FUN_002e62b0`). Each group holds its **material selector at `+8`** (u16),
-   its sub-count at `+6`, and a sub-pointer array at `+0x20` (the geometry). So the
-   material is a property of the GROUP, not of the geometry submesh — and groups are
-   NOT the per-packet vertex-count buckets the exporter currently builds.
-2. The **texture-handle table** `context+0x24` (built at TXD-load time, §6), which
-   maps that group material selector → the actual FileCode atlas slot.
-
-Consequence for `export_bmd_textured.py`: its 16 "material groups" are vertex-count
-buckets (grouping key = `qw1.x & 0xff`, the vertex count), NOT materials. So its
-texture binding was wrong on two independent counts — (a) the groups are not
-materials, and (b) even per group the atlas is picked by a dominant-order guess.
-GROUND TRUTH (GS dump of z128/Kalm, `tools/gsdump/`): across all 13 Kalm chunks the
-dominant-order guess binds **0 of 9** actually-drawn room atlases
-(`native/assets/models/out/z128_dump03_binding_oracle.json`). UVs, baked colours and
-the per-packet geometry remain EXACT decoded data — only the grouping and the
-texture assignment are unresolved, and both now have a clear (runtime-table or
-GS-dump-oracle) recovery path.
+(Note: the legacy `export_bmd_textured.py` still groups packets by `qw1.x & 0xff`,
+which is the vertex count rather than a material selector; use `bmd_chains.py` /
+`export_z128_room.py --bind file` instead.)
 
 The room's textures are the sibling TXD containers **`<level>ffNN.bin`** (e.g.
 `0696ff00..0696ffdf` → 224 `z134_*/z150_*` zone atlases; z128 = `0680ff*`), all
-decoded via `native/assets/textures/libdtex` — texture EXTRACTION is validated
-pixel-identical vs the GS dump; only the submesh→atlas BINDING is open.
+decoded via `native/assets/textures/libdtex`.
+
+### 3.5 BMD chain draw-object header, blending, env, occluders, culling & UV anims
+
+Decoded in `bmd_chains.py`, `bmd_env.py`, `bmd_occl.py`, `bmd_uvanim.py`, and
+`notes/room-blend-streaming.md`:
+
+* **Chain draw-object header** (`first_packet - 0xb0`; `FUN_0026ccc8` /
+  `FUN_0026ce60` / `FUN_00265bf0`):
+  * `+0x00..+0x8f`: 9 × `V4-32` bounding-box points
+  * `+0x90`: DMA qword count (`0x30000000 | count` ref to `obj+0xb0`)
+  * `+0x94` (`u16`): flags — bit 0 = two-sided (matches packet header `qw0.w = 0x20`);
+    bit 1 = queued on sort bucket `+0x97` instead of drawn opaque; bits 2–3 (`m = (+0x94 & 0xc) >> 2`)
+    select the blend/test table entry below; bit `0x100` = VU1 program A texture-blend path (`+0xd8`)
+  * `+0x96` (`u8`): env slot (into chunk 00's `DAT_004e62b0 + slot * 0x120` fog/matrix table)
+  * `+0x97` (`u8`): sort bucket (`0` → index `0x17`, drained `0..0x17`, then `0x18..0x1f`)
+  * `+0x98` (`s16`): texture slot into the BMD header `+0x10` table (`u16` count at `+0x0c`;
+    each `u32` entry is the `<level>ffNN` last byte; `-1` = none)
+  * `+0xa4` (`u32`): self-pointer (file-relative payload offset on disk; overwritten at runtime)
+  * `+0xa8` (`u8`): alpha-test `AREF` (shifted `<< 4` into `TEST`; `96` on all z128 bucketed chains)
+  * `+0xa9` (`u8`): second-pass mode (`1` or `2` resends with `ALPHA 0x58`, `TEST 0x51001`,
+    global TEX0 or `table[+0xab]`; `0` = single pass)
+  * `+0xaa` (`u8`): visibility group (`>= 0x80` always draws; otherwise tested against the
+    128-bit mask `DAT_004e8710 = DAT_004e86f0 | DAT_004e8700`, `FUN_00269450`)
+  * `+0xab` (`u8`): second-pass texture slot (when `+0xa9 == 2`)
+* **Sort-bucket GS states** (`FUN_002661a8` → `FUN_00265b80`, PAL save RAM):
+  `BUCKET_ALPHA = (0x44, 0x48, 0x42)` (`DAT_0046bf60`),
+  `BUCKET_TEST = (0x5300b, 0x51001, 0x51001)` (`DAT_0046bf78`):
+  * `m = 0`: alpha blend `(Cs - Cd)*As + Cd`, `ATST GEQUAL ref`, `AFAIL RGB_ONLY`
+  * `m = 1`: additive `Cs*As + Cd`, `ATST NEVER`, `AFAIL FB_ONLY` (no depth write)
+  * `m = 2`: subtractive `Cd - Cs*As`, no depth write (unused in z128)
+* **Environment table** (`bmd_env.py`, `FUN_0026afe8`): when BMD version `> 3`,
+  32 slots of `0xC4` bytes start at header `+0x24` (`+0x00` colour0, `+0x04` light colour A
+  `/128`, `+0x08` light colour B `/128`, `+0x0c` light dir 1 negated, `+0x1c/+0x20` clip
+  near/far `×10`, `+0x24` `FOGCOL`, `+0x28/+0x2c` fog near/far `×10`, `+0x30` fog floor
+  `0..255`, `+0x84` light dir 2, `+0x90` `i32`). At runtime, chunk 00's table drives all
+  chunks (`FUN_00269d90`).
+* **Bone-tree nodes & occluders** (`bmd_occl.py`, `FUN_0026ccc8` / `FUN_0026c878`):
+  tree root at header `+0x20` (8 box corners `+0x00..+0x7f`, 8 child offsets `+0x80`,
+  chain count `+0xa0`, chain list `+0xb0` stride 16); occluder list at header `+0x18`
+  (`+0` count, `+0x10` entries stride `0xe0`, first 4 `vec4` = world-space quad corners
+  in strip order `0, 1, 2, 3`; capped at 15 active volumes).
+* **Back-face culling (VU1 program A, `test_cull_tag.py`, worker 0227):** packet header
+  `qw0.w` is `0` (cull back faces) or `0x20` (two-sided, matching chain `+0x94` bit 0).
+  For 4-vertex strip quads, the quad is culled (`ADC` on all 4 verts) only when **both**
+  triangles are back-facing (`IAND` of the two screen-space cross sign bits). Kept winding
+  is clockwise on the GS screen (`y` down).
+* **Room texture mipmaps (`notes/room-blend-streaming.md`, worker 0260):** `FUN_002659b8`
+  sets `TEX1` `MXL` from texture record `+0xc`, `MMIN 4`, `K = DAT_004fcae0 = -96` (`-6.0`),
+  `L 0` (when `MXL > 0`; else `MMIN 1`).
+* **Chunk animation file** (`<level><chunk>10`, `bmd_uvanim.py`, `FUN_0026c198`):
+  cubic Hermite curves (u16 key count, u16 done flag, keys `time, value, in, out`;
+  matrix `DAT_0046be50`); tracks name a BMD `+0x1c` node (`+0x10`). Track `+0x26/+0x28`
+  scroll U/V (`node+0xdc/+0xde = (short)(u*4096)` / `(short)(-v*4096)`), `+0x2a` drives
+  `node+0xd8 * 0.01` (texture blend factor), and `+0x14..+0x1e` hold position/rotation
+  tracks (doors/gates). Time advances by `DAT_004fc7e8 * 0.5` per frame (RTZ float add).
 
 Decoder/exporter: **`export_bmd_textured.py`** (this dir) → one DMSH mesh per
 material group + `*_manifest.json` + a `*.list` sidecar. Renderer:
@@ -386,6 +427,11 @@ glTF.
 ---
 
 ## 6. Material → texture binding (reversed; runtime-trace confirmed)
+
+> **Note:** the `FUN_002e62b0` / `context+0x24` chain below describes the **generic/FED**
+> runtime model resolver, not room BMD geometry. Room BMD chains bind directly on disk
+> via the chain draw-object header's `s16 +0x98` texture slot into BMD header `+0x10`
+> (§3.5; `bmd_chains.py`).
 
 How a submesh picks its texture, end to end (all addrs in `analysis/decomp/`):
 
@@ -598,10 +644,44 @@ posed render: `native/renderer/out/char_e000_skinned{,_3q,_side}.png`.
 | off | type | field | evidence |
 |-----|------|-------|----------|
 | 0x00 | u32 | magic **"SM2\0"** (0x00324d53) | bytes |
-| 0x04 | u8 | version (seen 4; draw needs ≥4) | `FUN_005b0470`/`FUN_005b06d0` test `+4` |
+| 0x04 | u8 | version (seen 3, 4; v3 uses per-group scale — see below) | `FUN_005b0470`/`FUN_005b06d0`/`FUN_005b16c0` test `+4` |
 | 0x0a | u16 | **group count** | `FUN_005b0470` loops it over the `+0x20` array |
+| 0x10 | u32 | cloth group count (optional soft-body table at `+0x24`) | `FUN_005b0d30` / `export_web_vincent.py` |
+| 0x12 | s16 | **LOD variant id** (matched against `obj+0x44b`) | `FUN_005b2ef8` (`notes/enemy-model.md`) |
 | 0x20 | u32 | → **group-pointer array** (groupCount × u32, file-rel) | `FUN_005b0470` reloc |
-| 0x2c | f32 | **meshScale** (e.g. 1.7705) | `FUN_005b06d0`: `*(f32)(+0x2c) * 1/4096` → VU vf31 |
+| 0x24 | u32 | → **cloth group-pointer array** (optional; `u8 a, u8 b` vertex-list indices + `f32` rest length constraints at `G+0x20`, count `s16(G+0x12)`) | `export_web_vincent.py` `cloth()` |
+| 0x2c | f32 | **meshScale** (v4+, e.g. 1.7705; v3 has `0x10` here) | `FUN_005b06d0`: `*(f32)(+0x2c) * 1/4096` → VU vf31 |
+
+**Additional SMD details (decoded since §8.4):**
+* **Version-3 per-group scale (`notes/enemy-model.md`):** v3 blocks (e.g. weapons like `w003`)
+  have no header float at `+0x2c`; `FUN_005b16c0` (v3) / `FUN_005b1260` (v4+) load
+  `*(group+0xc) + 4` (`f32`) with `y = 32.0`, scaling positions by `scale / 4096`. On v4
+  models this equals `+0x2c / 2048`.
+* **VIF `STCYCL` filling mode (`notes/enemy-model.md`, e027 fix):** enemy draw sub-packets
+  can use `STCYCL 0x3000` (`CL=0, WL=48`) before masked `V4-8`, reading 0 stream elements
+  and filling vertex colour from `STCOL 0x80,0x80,0x80,0x80` (`FUN_005b0ee0`).
+* **Draw-descriptor materials & draw order (`smd_material.py`):** descriptor `desc[0]` is
+  the material slot (`0xff` = untextured) into the `FUN_00259058` table (`0x5b37c0`);
+  `desc+4` bit 1 enables `ABE 1`, `ALPHA 0x44`, and `TEST 0x5364d` (`ATE GEQUAL`, `AREF 100`,
+  `AFAIL RGB_ONLY`); `desc+4 & 0x60` (with `DAT_004fcb00` bit 4) takes `FUN_005b19b8`'s
+  env-map second path using `table[obj+0x451 + desc[2] - 1]` (UV projection formula not yet
+  decoded). Groups are drawn parts last-to-first (`FUN_005b2ef8`), deferring groups whose
+  first header word has bit 0 set into 32 LIFO buckets `(w & 0x3e) >> 1` (`FUN_005b2550` /
+  `FUN_005b26b0`).
+
+### 8.5 Texture flipbook animation `texanm.tad` (`0x646174`) — RESOLVED
+
+Decoded in `export_web_event_actors.py` `texanims()` and `notes/event-vm-research.md`
+(worker 0248): container entry ext `0x646174` is **`tad`**, read by `FUN_005a8850`
+(MP setup) and executed per draw by `FUN_005a9938` → `FUN_005aa9e8` / `FUN_005aa838`
+(`FUN_00414290` / `FUN_00414568`).
+
+Payload `+8` = animation count, `+0xc` = offset to payload-relative table of animation
+records: `+0 u8` src texture entry, `+1 u8` dst texture entry, `+4 s16[2]` dst `(x, y)`,
+`+8 s16[2]` `(w, h)`, `+0xc u16` frames, `+0xe s16` key count, `+0x10 char[8]` name
+(`@` prefix = auto-enabled at setup), `+0x18/+0x1a s16` random wait range, `+0x20` keys
+of 8 bytes (`s16 src_x, s16 src_y, s16 end_frame`). Copies are GS local→local in the
+source PSM, so palette indices move and the **target entry's CLUT** colours them.
 
 **Group object** (pointed to by the `+0x20` array; one per sub-mesh):
 
@@ -731,6 +811,8 @@ cursor at `+0x388`), driven by `FUN_005a9db0` → `FUN_005afa30/FUN_005afa58`.
 | 0x0c | u32 | **total frame count** | `FUN_005af8f8` reads `+0xc` |
 | 0x10 | u32 | **segment count** (= ceil(frames/255)) | `FUN_005af8f8` `+0x10` |
 | 0x14 | u32 | → **segment-ptr table** (segCount × u32, file-rel) | `FUN_005af8f8` `+0x14` |
+| 0x19 | u8 | **cloth window flag** (`0` clear, `2` set window = `2 * u16(+0x1a)`, else unchanged) | `FUN_005a95f0` (`export_web_vincent.py`) |
+| 0x1a | u16 | **cloth window half-frames** (when flag == `2`) | `FUN_005a95f0` (`export_web_vincent.py`) |
 
 `FUN_005af8f8`: `seg = frame/255; localFrame = frame - seg*255;` returns
 `*(segTable + seg*4)` = that segment's packed key stream (≤255 frames).
