@@ -337,7 +337,8 @@ Decoded in `bmd_chains.py`, `bmd_env.py`, `bmd_occl.py`, `bmd_uvanim.py`, and
   * `+0xa4` (`u32`): self-pointer (file-relative payload offset on disk; overwritten at runtime)
   * `+0xa8` (`u8`): alpha-test `AREF` (shifted `<< 4` into `TEST`; `96` on all z128 bucketed chains)
   * `+0xa9` (`u8`): second-pass mode (`1` or `2` resends with `ALPHA 0x58`, `TEST 0x51001`,
-    global TEX0 or `table[+0xab]`; `0` = single pass)
+    global TEX0 or `table[+0xab]`; `0` = single pass; unused in z128, but seen with mode `2`
+    and `slot2 = slot + 1` on `06830112`/`06830312`)
   * `+0xaa` (`u8`): visibility group (`>= 0x80` always draws; otherwise tested against the
     128-bit mask `DAT_004e8710 = DAT_004e86f0 | DAT_004e8700`, `FUN_00269450`)
   * `+0xab` (`u8`): second-pass texture slot (when `+0xa9 == 2`)
@@ -646,7 +647,7 @@ posed render: `native/renderer/out/char_e000_skinned{,_3q,_side}.png`.
 | 0x00 | u32 | magic **"SM2\0"** (0x00324d53) | bytes |
 | 0x04 | u8 | version (seen 3, 4; v3 uses per-group scale — see below) | `FUN_005b0470`/`FUN_005b06d0`/`FUN_005b16c0` test `+4` |
 | 0x0a | u16 | **group count** | `FUN_005b0470` loops it over the `+0x20` array |
-| 0x10 | u32 | cloth group count (optional soft-body table at `+0x24`) | `FUN_005b0d30` / `export_web_vincent.py` |
+| 0x10 | u16 | cloth group count (**v4+ only**; optional soft-body table at `+0x24`; v3 holds another value, e.g. `0xffb8` in `w003`) | `FUN_005b0d30` / `export_web_vincent.py` |
 | 0x12 | s16 | **LOD variant id** (matched against `obj+0x44b`) | `FUN_005b2ef8` (`notes/enemy-model.md`) |
 | 0x20 | u32 | → **group-pointer array** (groupCount × u32, file-rel) | `FUN_005b0470` reloc |
 | 0x24 | u32 | → **cloth group-pointer array** (optional; `u8 a, u8 b` vertex-list indices + `f32` rest length constraints at `G+0x20`, count `s16(G+0x12)`) | `export_web_vincent.py` `cloth()` |
@@ -792,9 +793,11 @@ reversed from the game's own EE sampler/composer (`analysis/decomp/`); evaluator
 ### 9.1 Where motion lives — the clip is a `mod` chunk, VERSION 0x10
 
 RFD ext `"mod"` (0x646f6d) covers TWO payloads, split by `*(u32)(payload+0x04)`:
-- **version 0x13** (14090 of them) = **MESH** (the §7 character models).
-- **version 0x10** (519 of them) = **MOTION CLIP**. (0x11/0x12 are rare mesh
-  variants.) Proven: for every v0x10 chunk `segCount == ceil(frameCount/255)`.
+- **version 0x13** (14090 of them) = **MESH** (§7 character models) **OR MOTION CLIP**
+  (verified on USA `SLUS-21419`: all 298 clips in Vincent's `07703200`/`b`/`c`/`d` are
+  `v0x13`, with `+0x24` pointing to the end of the clip stream before alignment padding).
+- **version 0x10** (519 of them) = **MOTION CLIP**. (0x11/0x12 are rare variants.)
+  Proven: for every clip chunk `segCount == ceil(frameCount/255)`.
 
 Clips are bound to a character at runtime via motion handles (`char+0x3bc` ×8,
 `char+0x3c8` ×2) resolved by `FUN_005a7390` (`FUN_00258e40(res,0x646f6d,..)`);
@@ -806,13 +809,14 @@ cursor at `+0x388`), driven by `FUN_005a9db0` → `FUN_005afa30/FUN_005afa58`.
 | off | type | field | evidence |
 |-----|------|-------|----------|
 | 0x00 | u32 | magic "MOD\0" | bytes |
-| 0x04 | u32 | **version 0x10** = motion clip | `FUN_005aecf8`/`FUN_005afa58` gate `>0xf` |
+| 0x04 | u32 | **version** (`0x10` or `0x13`; both observed for motion clips) | `FUN_005aecf8`/`FUN_005afa58` gate `>0xf` |
 | 0x08 | u32 | **animated bone count** (== target skd bone count) | segment walk is exact only at this count |
 | 0x0c | u32 | **total frame count** | `FUN_005af8f8` reads `+0xc` |
 | 0x10 | u32 | **segment count** (= ceil(frames/255)) | `FUN_005af8f8` `+0x10` |
 | 0x14 | u32 | → **segment-ptr table** (segCount × u32, file-rel) | `FUN_005af8f8` `+0x14` |
 | 0x19 | u8 | **cloth window flag** (`0` clear, `2` set window = `2 * u16(+0x1a)`, else unchanged) | `FUN_005a95f0` (`export_web_vincent.py`) |
 | 0x1a | u16 | **cloth window half-frames** (when flag == `2`) | `FUN_005a95f0` (`export_web_vincent.py`) |
+| 0x24 | u32 | end-of-stream offset (relocated for `v >= 0x12`; sits at the end of clip data before alignment padding on `v0x13` clips) | `FUN_005aecf8` |
 
 `FUN_005af8f8`: `seg = frame/255; localFrame = frame - seg*255;` returns
 `*(segTable + seg*4)` = that segment's packed key stream (≤255 frames).

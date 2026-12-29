@@ -61,7 +61,9 @@ if (ver >  0x12) reloc ptr @+0xbc + array of (payload+0xb8) ptrs
 
 `FUN_0026fd90` relocates a 0x20-byte sub-tree descriptor: `[+0]=nodeCount`,
 `[+8]=vertexPool`, `[+0xc]=nodePtrArray`, `[+0x10]=grid`; it walks each node and
-dispatches on the node tag (`0 → FUN_0026f300`, `2 → FUN_0026f518`).
+dispatches on the node tag (`0 → FUN_0026f300`, `2 → FUN_0026f518`). For `version >= 0x12`,
+the 4th descriptor at `payload+0x98` holds the **light grid** (`tag == 3` records of
+stride `0x70`, see §3e), not collision geometry — `cid.c` skips `tag == 3`.
 
 **Version census (452 mapid files):** `v19 ×425`, `v18 ×14`, `v17 ×4`, `v9 ×6`,
 `v2 ×2`. So two structurally different families ship:
@@ -311,9 +313,11 @@ is a payload-relative pointer to the light grid:
 | +0x0c | s16 | `nx`, `nz` cell counts |
 | +0x10 | u32[nx*nz] | cell-list offsets (`0` = empty) |
 
-Each cell list holds `i32 n`, 12 bytes, then `n` `u32` offsets to light records:
-`+0x40 vec3` position, `+0x4c i32` type (`2` = spot), `+0x50 vec4` spot dir + cos limit,
-`+0x60 vec3` RGB floats, `+0x6c f32` intensity `k` (`col = rgb * k * 100 / d^2`).
+Each cell list holds `i32 n`, 12 bytes, then `n` `u32` offsets to `0x70`-byte light
+records (`u32 tag = 3` at `+0x00`, verified on USA `SLUS-21419` `06800111.bin`, 220/530
+CID files populated): `+0x40 vec3` position, `+0x4c i32` type (`2` = spot), `+0x50 vec4`
+spot dir + cos limit, `+0x60 vec3` RGB floats, `+0x6c f32` intensity `k`
+(`col = rgb * k * 100 / d^2`).
 
 ## 3f. `eib` area-streaming boxes (sibling RFD entry; DECODED)
 
@@ -325,7 +329,7 @@ to `0x70`-byte boxes:
 | off | type | field |
 |-----|------|-------|
 | +0x00 | f32[16] | world → unit-box matrix (inside test: `[-0.5, 0.5]^3`) |
-| +0x40 | i32 | type (`0` = stream chunk pair, `1` = callback `DAT_0046bfcc`) |
+| +0x40 | i32 | type (`0` = stream chunk pair, `1` = callback `DAT_0046bfcc`; USA census: 621 type 0, 2 type 1 in `06ff0011`) |
 | +0x44 | u32 | flags (bit 0 done, type 1 only) |
 | +0x48/+0x4c/+0x54 | — | type-1 arguments |
 | +0x50/+0x51 | u8 | chunk indices `a`, `b` (type 0 → `FUN_002677a0(a, b)`) |

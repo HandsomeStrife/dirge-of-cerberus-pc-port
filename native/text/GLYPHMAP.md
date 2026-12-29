@@ -118,10 +118,19 @@ Greek lower α–ω: cells 230–253 ; Cyrillic А…: cell 260. First JIS L1 ka
     int k = c + 0x877e;
     int cell = ((k >> 8) - 0x81) * 0xbc - 0x41 + (k & 0xff);
     ```
+  - **Leading 128-byte offset (`imgSize = 114816 = 128 + 0x1c000`):** the `512 × 448`
+    4-bit pixels (`0x1c000` bytes) sit at the **tail** of `imgSize` (verified on USA
+    `SLUS-21419` `data/etc/locale/us/fontdata1.bin`, byte-identical to `uk/fontdata1.bin`:
+    ASCII `'A'`, `'a'`, `'g'`, `'Z'`, `'0'` all decode cleanly at the exact coordinates
+    below; `docfont.c` reads from `base + hdrSize`, which is 128 bytes early).
+  - **Two-plane evidence:** `kelfnt0..3` nibble histograms peak strongly at `0`, `3`
+    (`0b0011`), `12` (`0b1100`), and `15` (`0b1111`) with symmetric low/high 2-bit
+    occupancy (e.g. `kelfnt1`: `37.9%` low vs `37.3%` high).
   - *Caveat:* the empirical table earlier in this note was measured on JP `SLPS-20200`;
-    the formula and `CLUT 1/2` layout above are decoded from PAL `SLES-54185`. The
+    the formula and `CLUT 1/2` layout above are verified on USA `SLUS-21419` and PAL
+    `SLES-54185` (`us` and `uk` `fontdata1.bin` share the exact same SHA-256). The
     `docfont.c` decoder and full Shift-JIS kana/kanji cell formula have not yet been
-    updated/re-verified against a dual-plane dump.
+    updated.
 
 ## 3. Honest coverage
 
