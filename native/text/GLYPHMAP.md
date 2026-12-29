@@ -99,16 +99,38 @@ Greek lower α–ω: cells 230–253 ; Cyrillic А…: cell 260. First JIS L1 ka
   +1 u16 run near the fonts, at `0x3aa470`, is the Windows-1252→Unicode table 160..255,
   which coincidentally overlaps the katakana cell numbers — a false positive to avoid).
   So the kana/kanji cell is **computed** (bespoke packing), not tabled.
-- **Decode gap (the real blocker for arbitrary JP):** a contiguous block of full-width
-  kana is **absent from the current decoded atlases** — katakana ten 9–40
-  (`ォ`–`ト`, i.e. `カ セ タ デ` …) and hiragana `で`–`ぶ`/`み`–`ょ`/`ぁ`–`う`
-  (incl. `の`). Verified by reading every one of kelfnt0's 896 cells and by template-
-  matching the full kana syllabary across all five atlases (kelfnt1–4 are pure kanji).
-  These glyphs render in the shipped game, so they exist in the ROM — the most likely
-  cause is that the LINEAR TIM3 decode mis-orders one or more of the 14 128×128 GS pages
-  (448 = 3.5 pages; the swizzle geometry doesn't tile cleanly — the exact caveat docfont
-  already flags). Re-ordering those pages is a **decode** fix (prior agent's domain),
-  after which the same verification method extends the map to the full syllabary.
+- **Decode gap — ROOT CAUSE FOUND (`notes/hud-research.md`, `native/web/pause.js`, `hud_core.js`):**
+  Earlier revisions suspected a TIM3 GS-page-order bug. In PAL `SLES-54185`
+  (`data/etc/locale/uk/fontdata1.bin`), `kelfnt0` matches GS memory at TBP 0 as
+  `PSMT4HH` with **0 mismatches** — the storage is genuinely linear 4-bit, **but each
+  4-bit pixel packs TWO independent 2-bit glyph planes**:
+  - `FUN_003dd5b0(n)` selects CLUT 1 vs CLUT 2 (`CBP = 16379 - n`, static colour tables
+    at `0x47d380 + 0x40 * n`), separating the two 2-bit planes.
+  - Because `docfont.c` renders `index * 17` as a single 4-bit coverage mask, it merges
+    both planes together and misses half of each row pair (why ~half the kana/kanji
+    appeared absent).
+  - Page capacity is `0x700` = `1792` = `2 × 896` glyphs per 512×448 atlas:
+    `page = cell / 0x700 + 1`, `cl = cell % 0x700`, `clut = 1 + ((cl & 0x3f) > 0x1f)`,
+    `u0 = (cl & 0x1f) * 16`, `v0 = (cl >> 6) * 16`.
+  - **Single-byte ASCII → cell formula** (`FUN_003cc208`, `hud_core.js`, `pause.js`,
+    `stage_info.js`):
+    ```c
+    int k = c + 0x877e;
+    int cell = ((k >> 8) - 0x81) * 0xbc - 0x41 + (k & 0xff);
+    ```
+  - **Leading 128-byte offset (`imgSize = 114816 = 128 + 0x1c000`):** the `512 × 448`
+    4-bit pixels (`0x1c000` bytes) sit at the **tail** of `imgSize` (verified on USA
+    `SLUS-21419` `data/etc/locale/us/fontdata1.bin`, byte-identical to `uk/fontdata1.bin`:
+    ASCII `'A'`, `'a'`, `'g'`, `'Z'`, `'0'` all decode cleanly at the exact coordinates
+    below; `docfont.c` reads from `base + hdrSize`, which is 128 bytes early).
+  - **Two-plane evidence:** `kelfnt0..3` nibble histograms peak strongly at `0`, `3`
+    (`0b0011`), `12` (`0b1100`), and `15` (`0b1111`) with symmetric low/high 2-bit
+    occupancy (e.g. `kelfnt1`: `37.9%` low vs `37.3%` high).
+  - *Caveat:* the empirical table earlier in this note was measured on JP `SLPS-20200`;
+    the formula and `CLUT 1/2` layout above are verified on USA `SLUS-21419` and PAL
+    `SLES-54185` (`us` and `uk` `fontdata1.bin` share the exact same SHA-256). The
+    `docfont.c` decoder and full Shift-JIS kana/kanji cell formula have not yet been
+    updated.
 
 ## 3. Honest coverage
 

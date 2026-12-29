@@ -61,7 +61,9 @@ if (ver >  0x12) reloc ptr @+0xbc + array of (payload+0xb8) ptrs
 
 `FUN_0026fd90` relocates a 0x20-byte sub-tree descriptor: `[+0]=nodeCount`,
 `[+8]=vertexPool`, `[+0xc]=nodePtrArray`, `[+0x10]=grid`; it walks each node and
-dispatches on the node tag (`0 → FUN_0026f300`, `2 → FUN_0026f518`).
+dispatches on the node tag (`0 → FUN_0026f300`, `2 → FUN_0026f518`). For `version >= 0x12`,
+the 4th descriptor at `payload+0x98` holds the **light grid** (`tag == 3` records of
+stride `0x70`, see §3e), not collision geometry — `cid.c` skips `tag == 3`.
 
 **Version census (452 mapid files):** `v19 ×425`, `v18 ×14`, `v17 ×4`, `v9 ×6`,
 `v2 ×2`. So two structurally different families ship:
@@ -165,7 +167,7 @@ micro's `ITOF4` int16 unpack in `.vutext`):
 
 | VIFcode              | contents                                                   |
 |----------------------|------------------------------------------------------------|
-| `UNPACK S-16` ×6 @0  | header: `[Ntri, 0, surfMask, 0xffff, 0, QWC]`             |
+| `UNPACK S-16` ×6 @0  | header: `[Ntri, nquad, surfMask, visIdx, 0, QWC]` (`visIdx` = `header[3]`, surface-table index, `-1` = none) |
 | `UNPACK S-32` ×Np @6 | Np **per-polygon** words (Np = total polygon count); high short = per-face material/surface index |
 | `STROW` + `STMOD 2`  | base position + difference mode (for the int16 verts)      |
 | `UNPACK V3-16` ×Nv   | int16 vertex **deltas**; world = `(base + Σdeltas)/16`     |
@@ -182,12 +184,13 @@ Same Y-up RH space as tag-0 / the BMD.
 packets, **100% decoded**, 3,869,888 triangles, **0 vertices outside their
 leaf's AABB**, only `V3-16`/`V3-32` vertex encodings exist, 0.07% zero-area
 source degenerates (skipped on emit). `06cc0111`: 2962 packets → 17,982 tag-2
-tris (replacing the old 1637 AABB boxes); total 26,362 tris with tag-0. The
-exact VU0 0xa90 image could not be isolated in `.vutext` (it is a VU0 program
-uploaded outside the graphics VU1 blobs there); see
-`port/vu/disasm/vu0_collision_micro.txt` for that analysis — the decode does not
-depend on it. The parser keeps the exact AABB box as a fallback only for leaves
-that yield no triangles (a handful of empty placeholder leaves in tiny maps).
+tris (replacing the old 1637 AABB boxes); total 26,362 tris with tag-0. The VU0 `0xa90` normal computation has since been decoded from RAM (`vudis.py` on a
+save's `vu0MicroMem`; `notes/effects-research.md`, `native/web/effects.js`):
+`vf13 = v1 - v0` (instr 368), `vf25 = v2 - v0` (371), `vf13 = vf13 × vf25` (375–376),
+`vf22 = vf00 - vf13` (420) — i.e. `-(v1 - v0) × (v2 - v0)` regardless of hit side
+(quads: 448/451/456–458/507). Its back-face culling (instr 396–415) is still open.
+The parser keeps the exact AABB box as a fallback only for leaves that yield no
+triangles (a handful of empty placeholder leaves in tiny maps).
 
 ### 3c. tag-1 — oriented primitives (DECODED, worker 0055)
 
@@ -296,6 +299,41 @@ are all the walk mesh: the deck polygon is x -1417.9..-1355.7, z -1113.4..-1094.
 at y -98.6 (5-10 units inside the visible deck edge), and a 4.2-wide strip at y
 -94.4 runs over the pipes. Vincent's three dumped feet lie 0.02-0.13 off it.
 
+## 3e. Light grid (`payload+0x98`, version >= 0x12; DECODED)
+
+Decoded in `native/assets/models/export_web_light.py` (`FUN_0026a710` → `FUN_00270d08`,
+`FUN_00270ed8` gates on `version >= 0x12`). When `u32(payload+0x98) != 0`, `u32(payload+0xa8)`
+is a payload-relative pointer to the light grid:
+
+| off | type | field |
+|-----|------|-------|
+| +0x00 | f32 | cell size |
+| +0x04 | f32 | grid origin `x0` |
+| +0x08 | f32 | grid origin `z0` |
+| +0x0c | s16 | `nx`, `nz` cell counts |
+| +0x10 | u32[nx*nz] | cell-list offsets (`0` = empty) |
+
+Each cell list holds `i32 n`, 12 bytes, then `n` `u32` offsets to `0x70`-byte light
+records (`u32 tag = 3` at `+0x00`, verified on USA `SLUS-21419` `06800111.bin`, 220/530
+CID files populated): `+0x40 vec3` position, `+0x4c i32` type (`2` = spot), `+0x50 vec4`
+spot dir + cos limit, `+0x60 vec3` RGB floats, `+0x6c f32` intensity `k`
+(`col = rgb * k * 100 / d^2`).
+
+## 3f. `eib` area-streaming boxes (sibling RFD entry; DECODED)
+
+Chunk 00's mapid container (e.g. `06800011.bin`) carries a sibling `'eib'` entry
+alongside `'cid'` (`notes/area-stream.md`, `export_web_light.py`, `FUN_0026a0c0` /
+`FUN_00271b60` / `FUN_00271aa8`): `i32 n`, `i32`, then `n` `u32` offsets (from entry data)
+to `0x70`-byte boxes:
+
+| off | type | field |
+|-----|------|-------|
+| +0x00 | f32[16] | world → unit-box matrix (inside test: `[-0.5, 0.5]^3`) |
+| +0x40 | i32 | type (`0` = stream chunk pair, `1` = callback `DAT_0046bfcc`; USA census: 621 type 0, 2 type 1 in `06ff0011`) |
+| +0x44 | u32 | flags (bit 0 done, type 1 only) |
+| +0x48/+0x4c/+0x54 | — | type-1 arguments |
+| +0x50/+0x51 | u8 | chunk indices `a`, `b` (type 0 → `FUN_002677a0(a, b)`) |
+
 ## 4. Where collision results go (for the future physics layer)
 
 Query output globals (set by `FUN_0026f750`/`FUN_0026f8a0`): `DAT_004e889c` hit
@@ -371,9 +409,17 @@ care: the tag-0 ray/polygon test `FUN_0026f578` accepts the hit when all edge
 signs agree in either direction (two-sided), and the ground ray takes the first
 hit along the ray.
 
-**Gaps:** the exact bit meanings of the surface mask and the
-surface-table entry fields are still not enumerated (most shipped maps have an
-empty table). v2 has no per-face flag at all.
+**Surface table = 128-bit room visibility mask (decoded, worker 0225).** On a
+tag-2 ray hit in `FUN_0026f8a0`, `header[3]` (`vis_index`; `-1` = none) indexes the
+16-byte entry array at `payload+0x24` (count `payload+0x20`) and copies it to
+`DAT_004e8880`. Every frame `FUN_00264ee0` casts `FUN_0026a320(eye, eye+(0,100,0), 0x10f)`
+(selecting class bit `0x80` in sub-tree `+0x58`) and `FUN_00269400` stores the hit entry as
+`DAT_004e86f0` (ORed with the script half `DAT_004e8700` → `DAT_004e8710`). Each BMD chain
+tests its visibility group byte `+0xaa` against that 128-bit mask (`cidvis` /
+`vis_export.c`, `room_vis.js`).
+
+**Gaps:** the exact bit meanings of the surface mask (beyond the probe dispatch
+table above) are still not enumerated. v2 has no per-face flag at all.
 
 ## 6. What the native parser (`cid.c`) handles
 
@@ -397,12 +443,12 @@ empty table). v2 has no per-face flag at all.
 
 1. ~~tag-2 VU-packed geometry~~ — **DONE** (§3b): decoded from the VIF stream,
    int16/int32 `/16`, validated corpus-wide (537,893 packets, 0 verts outside
-   AABB, 3.87M triangles). Remaining sub-gap: the VU0 `0xa90` micro image itself
-   is not statically isolated (not needed for the decode; see
-   `port/vu/disasm/vu0_collision_micro.txt`).
-2. **surface-mask / surface-table semantics** — structure known (per-packet mask
-   at `+0x08`; per-face index in the high short of the per-polygon S-32 words),
-   bit meanings not enumerated (most shipped maps have an empty table).
+   AABB, 3.87M triangles). The VU0 `0xa90` normal sign is decoded from RAM
+   (`notes/effects-research.md`, `native/web/effects.js`); its back-face culling
+   (instr 396–415) remains open.
+2. **surface-mask semantics** — structure known (per-packet mask at `+0x08`;
+   probe dispatch table in §5; `header[3]` indexes the `+0x20/+0x24` 128-bit room
+   visibility mask table). Non-probe bits of the mask remain unenumerated.
 3. **v17/v18** — same family as v19; parsed by the same tree path but not
    byte-diffed against v19 field-by-field.
 4. Interior (non-leaf) node fields of the v2 tree (child offsets) are skipped;
@@ -434,7 +480,9 @@ be wrapped directly as a JS typed array.
 | …    | u32[npolys*10]  | walk mesh (§3d), per polygon: `nv | flags<<16` (face +0x04); `word6 | file<<16`; v[4] vertex indices (nv used); nbr[4] polygon index or 0xffffffff |
 
 File size = `0x30 + 12·nverts + 20·ntris + 8 + 40·npolys`. z128: 107,111 verts,
-161,716 tris, 3,186 polygons, 4,647,148 bytes.
+161,716 tris, 3,186 polygons, 4,647,148 bytes. `cidweb` also writes a sidecar
+`<out>.shade` containing `u32[npolys]` (each walk-mesh face record's `+0x00` word,
+carrying the 6-bit corner shades used by `FUN_005ae1f0` for floor shading).
 
 **Walking** (`move`, `ground_height` / `groundY`; worker 0061): the walk mesh,
 as decoded in §3d: polygon found under the feet (the game keeps it; a stateless
